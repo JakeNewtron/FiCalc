@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod lang;
+mod icons;
 mod interface;
 mod recycle;
 mod scan;
@@ -30,9 +31,19 @@ struct FiCalc {
     progreso: Option<Arc<scan::Progreso>>, base_archivos: u64, total_estimado: Option<u64>, hilos: usize,
     inicio: Instant, orden: Orden, descendente: bool,
     papelera: bool, clipboard: Vec<PathBuf>, cortar: bool, dialogo: Option<Dialogo>,
+    iconos: icons::Iconos, iconos_fuente: bool,
     idioma: String, textos: Idioma, tema: String, tema_ventana: Option<bool>, preferencias: bool, ayuda: bool, estado: String,
 }
 
+/// Carga la fuente de iconos de Windows (Segoe Fluent Icons / MDL2), la de las flechas del Explorador.
+fn cargar_fuente_iconos(ctx: &egui::Context) -> bool {
+    let Some(bytes) = windows::fuente_iconos() else { return false };
+    let mut fuentes = egui::FontDefinitions::default();
+    fuentes.font_data.insert("iconos".into(), Arc::new(egui::FontData::from_owned(bytes)));
+    fuentes.families.entry(egui::FontFamily::Proportional).or_default().push("iconos".into());
+    ctx.set_fonts(fuentes);
+    true
+}
 fn tamano(n: u64) -> String {
     for (unidad, factor) in [("TB", 1_u64 << 40), ("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1 << 10)] {
         if n >= factor { return format!("{:.2} {unidad}", n as f64 / factor as f64); }
@@ -68,7 +79,8 @@ impl FiCalc {
             cache: HashMap::new(), escaner: None, progreso: None, base_archivos: 0,
             total_estimado: None, hilos, inicio: Instant::now(),
             orden: Orden::Tamano, descendente: true, papelera: false,
-            clipboard: vec![], cortar: false, dialogo: None, idioma: idioma.clone(),
+            clipboard: vec![], cortar: false, dialogo: None,
+            iconos: icons::Iconos::nuevo(ctx), iconos_fuente: cargar_fuente_iconos(ctx), idioma: idioma.clone(),
             textos: Idioma::cargar(&idioma), tema, tema_ventana: None, preferencias: false, ayuda: false, estado: String::new() };
         app.aplicar_tema(ctx);
         let inicial = std::env::args_os().nth(1).map(PathBuf::from)

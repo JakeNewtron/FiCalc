@@ -1,3 +1,4 @@
+use crate::icons::Consulta;
 use crate::{egui, recycle, tamano, fecha, windows, Dialogo, Entrada, FiCalc, Orden, Idioma};
 use std::{path::PathBuf, sync::atomic::Ordering, time::Duration};
 use egui::{Align, Align2, Color32, FontId, Key, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2};
@@ -21,6 +22,7 @@ impl FiCalc {
     pub fn dibujar(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.recibir_calculo();
+        self.iconos.recibir(&ctx);
         self.shortcut(&ctx);
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let w = ui.available_width();
@@ -89,20 +91,33 @@ impl FiCalc {
         ui.painter().rect_filled(rect, 0.0, FONDO);
         let mut bar = hijo(ui, rect.shrink2(vec2(12.0, 0.0)), Layout::left_to_right(Align::Center));
         bar.spacing_mut().item_spacing.x = 6.0;
-        for (simbolo, activa, accion) in [
-            ("←", self.posicion > 0, 0), ("→", self.posicion + 1 < self.historial.len(), 1),
-            ("↑", !self.papelera && self.ruta.parent().is_some(), 2), ("⟳", true, 3)] {
-            let boton = egui::Button::new(RichText::new(simbolo).size(20.0).color(SUAVE)).frame(false);
-            if bar.add_enabled(activa, boton.min_size(vec2(36.0, 36.0))).clicked() {
+        let nombre = |p: &PathBuf| -> String {
+            if p == std::path::Path::new("::papelera") { self.textos.t("papelera").to_owned() }
+            else { p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.display().to_string()) }
+        };
+        let atras = (self.posicion > 0).then(|| self.textos.fmt("atras_a", &[("carpeta", nombre(&self.historial[self.posicion - 1]))]));
+        let adelante = (self.posicion + 1 < self.historial.len())
+            .then(|| self.textos.fmt("adelante_a", &[("carpeta", nombre(&self.historial[self.posicion + 1]))]));
+        let arriba = if self.papelera { None } else {
+            self.ruta.parent().map(|p| self.textos.fmt("subir_a", &[("carpeta", nombre(&p.to_path_buf()))]))
+        };
+        let refrescar = Some(self.textos.t("actualizar").to_owned());
+        // Códigos de Segoe Fluent Icons: atrás, adelante, subir, actualizar.
+        for (accion, (glifo, alterno, tip)) in [("\u{E72B}", "←", atras), ("\u{E72A}", "→", adelante),
+            ("\u{E74A}", "↑", arriba), ("\u{E72C}", "⟳", refrescar)].into_iter().enumerate()
+        {
+            if self.boton_nav(&mut bar, glifo, alterno, tip.as_deref()) {
                 match accion { 0 => self.navegar(-1), 1 => self.navegar(1), 2 => self.subir(), _ => self.recargar() }
             }
         }
         let ruta_w = (rect.width() - 725.0).max(170.0);
         let ruta = egui::TextEdit::singleline(&mut self.campo_ruta).desired_width(ruta_w)
+            .min_size(vec2(ruta_w, 34.0)).align(Align2::LEFT_CENTER).margin(egui::Margin::symmetric(8, 0))
             .background_color(CONTROL).text_color(BLANCO);
         let r = bar.add_sized([ruta_w, 34.0], ruta);
         if r.lost_focus() && bar.input(|i| i.key_pressed(Key::Enter)) { self.calcular(); }
         bar.add_sized([220.0, 34.0], egui::TextEdit::singleline(&mut self.filtro)
+            .min_size(vec2(220.0, 34.0)).align(Align2::LEFT_CENTER).margin(egui::Margin::symmetric(8, 0))
             .hint_text(self.textos.t("buscar")).background_color(CONTROL).text_color(BLANCO));
         let titulo = if self.papelera { self.textos.t("vaciar") } else if self.escaner.is_some() { self.textos.t("calculando") } else { self.textos.t("calcular") };
         let principal = egui::Button::new(RichText::new(titulo).color(Color32::BLACK))
@@ -116,6 +131,24 @@ impl FiCalc {
             }
         }
         if bar.add_sized([36.0, 34.0], egui::Button::new(RichText::new("?").color(BLANCO)).fill(CONTROL)).clicked() { self.ayuda = true; }
+    }
+
+    /// Botón de la barra de navegación: cuadrado de fondo al pasar el ratón y tooltip, como el Explorador.
+    /// `tip == None` significa desactivado.
+    fn boton_nav(&self, ui: &mut Ui, glifo: &str, alterno: &str, tip: Option<&str>) -> bool {
+        let activa = tip.is_some();
+        let (rect, r) = ui.allocate_exact_size(vec2(36.0, 36.0), if activa { Sense::click() } else { Sense::hover() });
+        if activa && r.is_pointer_button_down_on() {
+            ui.painter().rect_filled(rect, 4.0, Color32::from_rgb(48, 48, 48));
+        } else if activa && r.hovered() {
+            ui.painter().rect_filled(rect, 4.0, Color32::from_rgb(62, 62, 62));
+        }
+        let color = if activa { BLANCO } else { Color32::from_rgb(100, 100, 100) };
+        let (texto, tamano) = if self.iconos_fuente { (glifo, 16.0) } else { (alterno, 20.0) };
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, texto, FontId::proportional(tamano), color);
+        let clic = activa && r.clicked();
+        if let Some(tip) = tip { r.on_hover_text(tip); }
+        clic
     }
 
     fn lateral(&mut self, ui: &mut Ui, rect: Rect) {
@@ -133,12 +166,12 @@ impl FiCalc {
                     ("videos", "Videos", "▶")]
                 {
                     let p = home.join(suffix);
-                    if p.is_dir() && self.enlace_lateral(ui, icono, self.textos.t(clave).to_owned(), 40.0) {
+                    if p.is_dir() && self.enlace_lateral(ui, icono, Consulta::Ruta(p.clone()), self.textos.t(clave).to_owned(), 40.0) {
                         if let Err(e) = self.ir_a(p, true) { self.estado = e.to_string(); }
                     }
                 }
             }
-            if self.enlace_lateral(ui, "▥", self.textos.t("papelera").to_owned(), 40.0) {
+            if self.enlace_lateral(ui, "▥", Consulta::Papelera, self.textos.t("papelera").to_owned(), 40.0) {
                 let _ = self.ir_a(PathBuf::from("::papelera"), true);
             }
             #[cfg(windows)] for drive in b'A'..=b'Z' {
@@ -146,7 +179,7 @@ impl FiCalc {
                 if let Some(libre) = windows::espacio_libre(&p) {
                     let subtitulo = self.textos.fmt("libres", &[("espacio", tamano(libre))]);
                     let label = format!("{}\n{}", p.display(), subtitulo);
-                    if self.enlace_lateral(ui, "▰", label, 54.0) {
+                    if self.enlace_lateral(ui, "▰", Consulta::Ruta(p.clone()), label, 54.0) {
                         if let Err(e) = self.ir_a(p, true) { self.estado = e.to_string(); }
                     }
                 }
@@ -159,12 +192,17 @@ impl FiCalc {
         }
     }
 
-    fn enlace_lateral(&self, ui: &mut Ui, icono: &str, texto: String, altura: f32) -> bool {
+    fn enlace_lateral(&mut self, ui: &mut Ui, icono: &str, consulta: Consulta, texto: String, altura: f32) -> bool {
         let (rect, r) = ui.allocate_exact_size(vec2(196.0, altura), Sense::click());
         if r.hovered() { ui.painter().rect_filled(rect.shrink2(vec2(0.0, 2.0)), 4.0, CONTROL); }
         let centro = rect.center().y;
-        ui.painter().text(pos2(rect.min.x + 8.0, centro), Align2::LEFT_CENTER,
-            icono, FontId::proportional(19.0), ACENTO);
+        if let Some(id) = self.iconos.textura(consulta, true) {
+            let area = Rect::from_center_size(pos2(rect.min.x + 18.0, centro), vec2(22.0, 22.0));
+            ui.painter().image(id, area, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        } else {
+            ui.painter().text(pos2(rect.min.x + 8.0, centro), Align2::LEFT_CENTER,
+                icono, FontId::proportional(19.0), ACENTO);
+        }
         ui.painter().text(pos2(rect.min.x + 36.0, centro), Align2::LEFT_CENTER,
             texto, FontId::proportional(13.0), BLANCO);
         r.clicked()
@@ -226,9 +264,19 @@ impl FiCalc {
         else if r.hovered() { ui.painter().rect_filled(rect, 0.0, CONTROL); }
         let x = rect.min.x;
         let cy = rect.center().y;
-        let icono = if e.carpeta { "📁" } else if e.enlace { "↗" } else { "▤" };
-        ui.painter().text(pos2(x + 8.0, cy), Align2::LEFT_CENTER, icono,
-            FontId::proportional(16.0), if e.carpeta { Color32::from_rgb(255, 202, 71) } else { SUAVE });
+        // Solo se piden los iconos de las filas que se ven en pantalla.
+        let textura = if ui.is_rect_visible(rect) {
+            let consulta = self.iconos.consulta_entrada(e);
+            self.iconos.textura(consulta, ui.ctx().pixels_per_point() > 1.25)
+        } else { None };
+        if let Some(id) = textura {
+            let area = Rect::from_center_size(pos2(x + 17.0, cy), vec2(16.0, 16.0));
+            ui.painter().image(id, area, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        } else {
+            let icono = if e.carpeta { "📁" } else if e.enlace { "↗" } else { "▤" };
+            ui.painter().text(pos2(x + 8.0, cy), Align2::LEFT_CENTER, icono,
+                FontId::proportional(16.0), if e.carpeta { Color32::from_rgb(255, 202, 71) } else { SUAVE });
+        }
         ui.painter().with_clip_rect(Rect::from_min_max(pos2(x + 31.0, rect.min.y),
             pos2(x + columnas[0] - 5.0, rect.max.y)))
             .text(pos2(x + 31.0, cy), Align2::LEFT_CENTER, &e.nombre, FontId::proportional(13.0), BLANCO);
